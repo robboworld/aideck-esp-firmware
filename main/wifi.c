@@ -300,6 +300,11 @@ void wifi_wait_for_socket_connected() {
   if (clientConnection < 0) {
     ESP_LOGE(TAG, "Unable to accept connection: errno %d", errno);
   } else {
+     struct timeval send_timeout = { .tv_sec = 10, .tv_usec = 0 };
+     if (setsockopt(clientConnection, SOL_SOCKET, SO_SNDTIMEO,
+                    &send_timeout, sizeof(send_timeout)) != 0) {
+       ESP_LOGW(TAG, "Could not set send timeout: errno %d", errno);
+     }
      ESP_LOGI(TAG, "Connection accepted");
   }
 }
@@ -386,11 +391,22 @@ void wifi_send_packet(const char * buffer, size_t size) {
   if (clientConnection != NO_CONNECTION) {
     ESP_LOGD(TAG, "Sending WiFi packet of size %u", size);
     xEventGroupSetBits(s_wifi_event_group, WIFI_PACKET_SENDING);
-    int err = send(clientConnection, buffer, size, 0);
-    if (err < 0) {
-      ESP_LOGE(TAG, "Error occurred during sending: errno %d", errno);
-      close_client_socket();
-
+    const int connection = clientConnection;
+    size_t sent = 0;
+    while (sent < size && clientConnection == connection) {
+      int written = send(connection, buffer + sent, size - sent, 0);
+      if (written < 0 && errno == EINTR) {
+        continue;
+      }
+      if (written <= 0) {
+        ESP_LOGE(TAG, "TCP send stopped after %u/%u bytes: errno %d",
+                 (unsigned)sent, (unsigned)size, written < 0 ? errno : 0);
+        if (clientConnection == connection) {
+          close_client_socket();
+        }
+        break;
+      }
+      sent += written;
     }
     xEventGroupSetBits(s_wifi_event_group, WIFI_PACKET_WAIT_SEND);
   }
